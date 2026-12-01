@@ -1,0 +1,75 @@
+# Techbox Relay Worker — Chat nghĩ. Máy làm.
+
+> **Biến ChatGPT / Claude trên trình duyệt thành trợ lý lập trình thực thi thật trên chính PC của bạn.**
+> Mã nguồn giữ nguyên trên máy bạn. Công cụ build, test, Git chạy trong môi trường thật. Không cần cài thêm IDE nặng hay trả phí API token theo lượt.
+
+[![Website](https://img.shields.io/badge/Website-mcp.techboxcorp.id.vn-e9542a)](https://mcp.techboxcorp.id.vn)
+[![MCP Endpoint](https://img.shields.io/badge/MCP-Streamable%20HTTP-172535)](https://mcp.techboxcorp.id.vn/mcp)
+[![License: MIT](https://img.shields.io/badge/License-MIT-35725a.svg)](LICENSE)
+
+---
+
+## Techbox Relay làm được gì?
+
+- **Đọc, ghi, sửa file có kiểm tra xung đột (hash check):** AI đọc đúng mã nguồn trên PC của bạn, đề xuất và áp dụng bản vá an toàn; nếu file đã đổi ngoài ý muốn sẽ tự động báo xung đột trước khi ghi.
+- **Chạy lệnh thật trên máy bạn:** build, test (`pytest`, `unittest`, `npm test`, `cargo`, `go test`...), Git, virtualenv chạy trong môi trường thật của dự án; stdout/stderr và exit code trả về ngay trong cuộc chat.
+- **Tách riêng từng dự án với Techbox Manager:** quản lý nhiều project worker độc lập, tạm dừng / tiếp tục / khởi động lại và phân quyền rõ ràng ngay trên máy Windows.
+- **Không chia sẻ mã nguồn lên máy chủ trung gian:** Relay chỉ chuyển tiếp lệnh và kết quả tạm thời. Mọi tệp dự án và lịch sử Git nằm hoàn toàn trên PC của bạn.
+- **Bảo mật nhiều lớp:** chỉ cho phép thao tác trong `allowed_roots` do bạn khai báo, không mở cổng inbound/firewall trên PC (worker chủ động kết nối HTTPS ra ngoài), token chỉ lưu dạng băm SHA-256.
+
+---
+
+## Bắt đầu trong 3 phút
+
+### Bước 1 — Tạo tài khoản (tặng 24 giờ dùng thử miễn phí)
+1. Truy cập **[https://mcp.techboxcorp.id.vn/register](https://mcp.techboxcorp.id.vn/register)** để đăng ký bằng Email & Mật khẩu.
+2. Vào **Bảng điều khiển (`/dashboard`)** → bấm **`+ Tạo PC & lấy token`** để nhận `PC ID` và `Worker Token` (hiển thị một lần duy nhất).
+
+### Bước 2 — Tải và chạy Worker trên PC của bạn
+Yêu cầu: **Python 3.11+** (không cần cài thêm thư viện ngoài — chỉ dùng thư viện chuẩn của Python).
+
+```powershell
+git clone https://github.com/QuyenSteven/techbox-relay-worker.git
+cd techbox-relay-worker
+.\install.ps1
+```
+
+Lần chạy đầu sẽ tạo file mẫu tại `%USERPROFILE%\.techbox-relay\worker.config.json`. Mở file này, điền `worker_id`, `token` và thư mục dự án được phép (`allowed_roots`), sau đó chạy lại:
+
+```powershell
+.\install.ps1
+```
+
+Hoặc chạy giao diện quản lý desktop **Techbox Manager** (Windows):
+```powershell
+python manager_desktop.py
+```
+
+### Bước 3 — Kết nối ChatGPT / Claude
+- Thêm MCP Connector với URL: **`https://mcp.techboxcorp.id.vn/mcp`**
+- Bắt đầu chat tự nhiên: *"Kiểm tra trạng thái worker, đọc dự án của tôi, sửa lỗi ở file X và chạy bộ test."*
+
+---
+
+## Bảng giá
+
+| Gói | Thời hạn | Giá | Thanh toán |
+|---|---|---|---|
+| **Dùng thử** | 24 giờ | **Miễn phí** | Tự động kích hoạt khi đăng ký |
+| **Gói Tháng** | 30 ngày (2.592.000 giây) | **120.000 đ / tháng** | VietQR tự động gia hạn tại `/billing` |
+
+---
+
+## Kiến trúc vận hành
+
+```text
+[ ChatGPT / Claude Web ]  ──(HTTPS / MCP)──▶  [ Techbox Relay ]  ◀──(HTTPS outbound)──  [ PC Worker của bạn ]
+     Nghĩ & lập kế hoạch                      mcp.techboxcorp.id.vn                     Đọc/sửa file, Build, Test, Git
+```
+
+---
+
+## Liên kết hữu ích
+- Trang chủ & Demo tương tác: **[https://mcp.techboxcorp.id.vn](https://mcp.techboxcorp.id.vn)**
+- Bảng điều khiển & Gia hạn gói: **[https://mcp.techboxcorp.id.vn/dashboard](https://mcp.techboxcorp.id.vn/dashboard)**
+- Giấy phép mã nguồn mở: [MIT License](LICENSE)

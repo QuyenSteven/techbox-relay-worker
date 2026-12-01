@@ -1,0 +1,9 @@
+{
+  "relay_url": "https://mcp.techboxcorp.id.vn",
+  "worker_id": "pc-your-id-from-dashboard",
+  "token": "paste-your-worker-token-here",
+  "allowed_roots": [
+    "D:\\Projects"
+  ],
+  "skill_files": {}
+}
