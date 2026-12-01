@@ -53,10 +53,11 @@ python manager_desktop.py
 
 ## Bảng giá
 
-| Gói | Thời hạn | Giá | Thanh toán |
+| Gói | Tốc độ gọi Worker | Giá | Thanh toán |
 |---|---|---|---|
-| **Dùng thử** | 24 giờ | **Miễn phí** | Tự động kích hoạt khi đăng ký |
-| **Gói Tháng** | 30 ngày (2.592.000 giây) | **120.000 đ / tháng** | VietQR tự động gia hạn tại `/billing` |
+| **Gói Free** | **5 phút / 1 lần gọi** (dùng miễn phí lâu dài) | **0 đ** | Tự động áp dụng sau khi hết 24h dùng thử |
+| **Dùng thử Pro** | Không giới hạn tốc độ (24 giờ) | **Miễn phí** | Tự động tặng ngay khi đăng ký |
+| **Gói Pro Tháng** | **Không giới hạn tốc độ** (30 ngày / 2.592.000 giây) | **120.000 đ / tháng** | VietQR tự động gia hạn tại `/billing` |
 
 ---
 

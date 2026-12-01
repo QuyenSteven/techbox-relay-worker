@@ -14,7 +14,7 @@ Mình vừa public mã nguồn client **Techbox Relay Worker** (Python thuần, 
 - **Chat nghĩ. Máy làm.** ChatGPT/Claude trên web ra kế hoạch; Worker trên PC của bạn tự đọc file, sửa code có kiểm tra hash chống ghi đè, chạy `pytest`/`npm test`/Git trong môi trường thật rồi trả kết quả về ngay trong khung chat.
 - **Không tốn API token theo lượt:** tận dụng ngay gói ChatGPT/Claude web bạn đang có.
 - **An toàn & minh bạch:** mã nguồn worker 100% open-source, chỉ thao tác trong thư mục `allowed_roots` bạn cấp phép, không mở port firewall.
-- **Dùng thử miễn phí 24h** ngay khi đăng ký, sau đó chỉ **120k/tháng** (VietQR tự động cộng 30 ngày).
+- **Có bản dùng Free miễn phí vĩnh viễn** (gọi worker 5 phút / 1 lần) + tặng **24h dùng thử Pro không giới hạn** ngay khi đăng ký; nâng cấp Pro chỉ **120k/tháng** (VietQR tự động cộng 30 ngày).
 
 👉 Xem demo trực quan & đăng ký dùng thử: https://mcp.techboxcorp.id.vn  
 👉 Mã nguồn Worker công khai (GitHub): https://github.com/QuyenSteven/techbox-relay-worker
