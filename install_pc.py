@@ -1,10 +1,11 @@
-﻿"""Prepare the existing Windows pc-local identity and run its worker in this terminal.
+"""Prepare the existing Windows pc-local identity and run its worker in this terminal.
 
 Only the worker's private config is imported from the NUC. No relay configuration,
 startup task, service, model, or external package is installed here.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
 
 from file_ops import FileJobRejected, _reject_links, _snapshot, run_file_job
 from task_context import REQUIRED_SKILLS, run_context_job
@@ -23,9 +27,15 @@ from worker import Worker, WorkerLock, read_json, validate_config
 
 SOURCE = Path(__file__).resolve().parent
 RELAY_ORIGIN = "https://mcp.techboxcorp.id.vn"
-REMOTE_CONFIG = ""
 WORKER_ID = "pc-local"
 MAX_CONFIG_BYTES = 65536
+MAX_SKILL_BYTES = 512 * 1024
+USER_AGENT = "TechboxHybridRelay/0.2.0"
+DEFAULT_SKILL_SOURCES = {
+    "superpowers": "https://raw.githubusercontent.com/obra/superpowers/main/skills/using-superpowers/SKILL.md",
+    "graphify": "https://raw.githubusercontent.com/safishamsi/graphify/main/skills/graphify/SKILL.md",
+    "ponytail": "https://raw.githubusercontent.com/QuyenSteven/techbox-relay-worker/main/policies/ponytail-full.md",
+}
 
 # Values are passed as data through the environment, never interpolated into
 # PowerShell code. Persist only the changed DACL, retaining owner/group/auditing.
@@ -268,50 +278,87 @@ def candidate_config(raw, workspace: Path, state: Path, skill_files: dict,
         raise InstallError("Invalid or conflicting pc-local configuration; existing files were preserved") from error
 
 
-def import_config(private_directory: Path) -> dict:
-    scp = shutil.which("scp")
-    if not scp:
-        raise InstallError("Windows OpenSSH scp is required")
-    # A relative destination avoids interpreting a Windows drive colon as SCP's
-    # host separator. The temporary directory inherits the private parent DACL.
-    with tempfile.TemporaryDirectory(prefix=".pc-import-", dir=private_directory) as name:
-        directory = Path(name)
-        protect_path(directory)
-        try:
-            result = subprocess.run([scp, REMOTE_CONFIG, "./pc-local.config.json"],
-                                    cwd=directory, check=False, timeout=300)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise InstallError("SCP import failed; no local configuration was replaced") from error
-        if result.returncode:
-            raise InstallError("SCP import failed; no local configuration was replaced")
-        path = checked_path(directory / "pc-local.config.json")
-        protect_path(path)
-        return read_config(path)
-
-
-def ensure_config(config_path: Path, workspace: Path, state: Path, skill_files: dict) -> dict:
-    config_path = checked_path(config_path)
-    if config_path.exists():
-        protect_path(config_path)
-        raw = read_config(config_path)
-        return candidate_config(raw, workspace, state, skill_files, existing=True)
-    config = candidate_config(import_config(config_path.parent), workspace, state, skill_files)
-    check_skills(config)
+def _fetch_skill_url(url: str) -> bytes:
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise InstallError("Skill source URL must use HTTPS")
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        content = json.dumps(config, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
-    except (ValueError, TypeError) as error:
-        raise InstallError("Imported configuration cannot be serialized safely") from error
-    if len(content.encode("utf-8")) > MAX_CONFIG_BYTES:
-        raise InstallError("Prepared private worker configuration exceeds 65536 bytes")
-    # Reuse the worker's no-clobber, fsynced, same-directory publication. It
-    # refuses a config that appears during SCP or immediately before publication.
-    result = run_file_job({
-        "kind": "file", "operation": "write", "expires_at": time.time() + 30,
-        "arguments": {"path": str(config_path), "content": content, "expected_sha256": "MISSING"},
-    }, {"allowed_roots": [str(config_path.parent)]})
-    if result.get("status") != "succeeded":
-        raise InstallError("Private configuration could not be published; no existing file was replaced")
-    protect_path(config_path)
+        with urllib.request.urlopen(request, timeout=20) as response:
+            data = response.read(MAX_SKILL_BYTES + 1)
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise InstallError(f"Could not download skill from {parsed.hostname}: {type(error).__name__}") from error
+    if len(data) > MAX_SKILL_BYTES:
+        raise InstallError("Downloaded skill file exceeds 512 KiB limit")
+    return data
+
+
+def download_skills(target_dir: Path, *, sources: dict[str, str] | None = None,
+                    repair: bool = False, fetch=None) -> dict[str, str]:
+    """Download Superpowers, Graphify and Ponytail skill files from GitHub into target_dir.
+
+    Existing non-empty UTF-8 skill files are preserved unless repair=True.
+    Missing or corrupted files still block tasks until repaired.
+    """
+    source_map = dict(DEFAULT_SKILL_SOURCES if sources is None else sources)
+    root = checked_path(Path(target_dir)).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    fetcher = fetch or _fetch_skill_url
+    paths = {}
+    for name in REQUIRED_SKILLS:
+        dest = checked_path(root / name / "SKILL.md")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not repair and dest.is_file():
+            try:
+                existing = dest.read_bytes()
+                if 0 < len(existing) <= MAX_SKILL_BYTES:
+                    existing.decode("utf-8")
+                    paths[name] = str(dest)
+                    continue
+            except (OSError, UnicodeDecodeError):
+                pass
+        url = source_map.get(name)
+        if not url:
+            raise InstallError(f"Missing skill download URL for {name}")
+        raw = fetcher(url)
+        if not isinstance(raw, (bytes, bytearray)) or not raw or len(raw) > MAX_SKILL_BYTES:
+            raise InstallError(f"Downloaded skill {name} is empty or too large")
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise InstallError(f"Downloaded skill {name} is not valid UTF-8") from error
+        fd, tmp = tempfile.mkstemp(prefix=".skill-", dir=dest.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, dest)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+        paths[name] = str(dest)
+    return paths
+
+
+def update_config_skills(config_path: Path, skill_files: dict[str, str]) -> dict:
+    """Point an existing worker config's skill_files at downloaded/repaired skill files."""
+    path = checked_path(Path(config_path)).resolve(strict=True)
+    config = read_config(path)
+    config["skill_files"] = dict(skill_files)
+    fd, tmp = tempfile.mkstemp(prefix=".cfg-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(config, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
     return config
 
 
@@ -366,57 +413,25 @@ def run_worker_tests(source: Path, private_directory: Path) -> None:
             raise InstallError("Windows worker tests failed; worker was not started")
 
 
-def install(source: Path, private_directory: Path, workspace: Path, state: Path,
-            skill_files: dict) -> None:
-    paths = [checked_path(path).resolve() for path in (source, private_directory, workspace, state)]
-    for index, path in enumerate(paths):
-        if any(path == other or path in other.parents or other in path.parents for other in paths[index + 1:]):
-            raise InstallError("Source, private config, workspace and state directories must be separate")
-    for filename in ("worker.py", "file_ops.py", "task_context.py", "test_worker.py", "test_file_ops.py", "test_task_context.py", "test_pc_acl.py"):
-        if not (source / filename).is_file():
-            raise InstallError("The checked-out worker source or test suite is incomplete")
-    for path in (private_directory, workspace, state):
-        checked_path(path).mkdir(parents=True, exist_ok=True)
-    for path in private_directory.iterdir():
-        checked_path(path)
-        if path.name != "pc-local.config.json" or not stat.S_ISREG(path.lstat().st_mode):
-            raise InstallError("Private directory contains unmanaged entries; nothing was removed")
-    check_state(state)
-    with WorkerLock(state):
-        check_state(state)
-        protect_path(private_directory)
-        protect_path(state)
-        for path in state.iterdir():
-            protect_path(path)
-        config_path = private_directory / "pc-local.config.json"
-        config = ensure_config(config_path, workspace, state, skill_files)
-        check_skills(config)
-        print("LOCAL_SKILL_FILES=PASS", flush=True)
-        run_worker_tests(source, private_directory)
-        print("WINDOWS_WORKER_TESTS=PASS", flush=True)
-        # No --once or claim is used as an authentication probe. Starting the
-        # foreground loop below is the first operation that may accept real jobs.
-        executor = Worker(config)
-        print("PC_WORKER_STARTING=pc-local", flush=True)
-        print("Keep this terminal open. Ctrl+C stops the worker. Confirm online separately using pc_status.", flush=True)
-        executor.run_forever()
-
-
-def main() -> None:
-    if sys.platform != "win32":
-        raise InstallError("This installer is for the Windows PC only")
-    if sys.version_info < (3, 11):
-        raise InstallError("Python 3.11+ is required; use the confirmed Python 3.12 installation")
-    if not Path("E:\\").is_dir():
-        raise InstallError("Drive E is unavailable")
-    profile = Path.home()
-    skill_files = {
-        "superpowers": str(profile / ".superpowers" / "obra" / "skills" / "using-superpowers" / "SKILL.md"),
-        "graphify": str(profile / ".codex" / "skills" / "graphify" / "SKILL.md"),
-        "ponytail": str(profile / ".codex" / "skills" / "ponytail" / "SKILL.md"),
-    }
-    install(SOURCE, Path(r"E:\AI-Relay\private"), Path(r"E:\AI-Workspaces"),
-            Path(r"E:\AI-Workspaces-worker-state"), skill_files)
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--download-skills", action="store_true",
+                        help="Download missing Superpowers, Graphify and Ponytail skill files from GitHub")
+    parser.add_argument("--repair-skills", action="store_true",
+                        help="Re-download all three mandatory skill files from GitHub")
+    parser.add_argument("--skills-dir", type=Path, default=None,
+                        help="Target directory for downloaded skill files")
+    parser.add_argument("--config", type=Path, default=None,
+                        help="Optional worker config JSON to update with downloaded skill_files")
+    args = parser.parse_args(argv)
+    if args.download_skills or args.repair_skills:
+        skills_dir = args.skills_dir or (Path.home() / ".techbox-relay" / "skills")
+        paths = download_skills(skills_dir, repair=args.repair_skills)
+        if args.config is not None:
+            update_config_skills(args.config, paths)
+        print(json.dumps({"ok": True, "skill_files": paths}, ensure_ascii=False))
+        return
+    parser.print_help()
 
 
 if __name__ == "__main__":
@@ -428,4 +443,3 @@ if __name__ == "__main__":
         message = str(error) if isinstance(error, InstallError) else type(error).__name__
         print("PC_SETUP_FAILED: " + message, file=sys.stderr)
         sys.exit(1)
-

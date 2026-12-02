@@ -22,27 +22,27 @@
 ## Bắt đầu trong 3 phút
 
 ### Bước 1 — Tạo tài khoản (tặng 24 giờ dùng thử miễn phí)
-1. Truy cập **[https://mcp.techboxcorp.id.vn/register](https://mcp.techboxcorp.id.vn/register)** để đăng ký bằng Email & Mật khẩu.
-2. Vào **Bảng điều khiển (`/dashboard`)** → bấm **`+ Tạo PC & lấy token`** để nhận `PC ID` và `Worker Token` (hiển thị một lần duy nhất).
+1. Truy cập **[https://mcp.techboxcorp.id.vn/register](https://mcp.techboxcorp.id.vn/register)** để đăng ký bằng Email & Mật khẩu (hoặc đăng nhập GitHub).
+2. Vào **Bảng điều khiển (`/dashboard`)** → bấm **`Tạo mã liên kết nhanh (1 lần)`** (hoặc **`+ Tạo PC thủ công`** nếu muốn tự cấu hình).
 
-### Bước 2 — Tải và chạy Worker trên PC của bạn
+### Bước 2 — Tải và liên kết Worker trên PC của bạn
 Yêu cầu: **Python 3.11+** (không cần cài thêm thư viện ngoài — chỉ dùng thư viện chuẩn của Python).
 
+**Cách nhanh (1 lệnh với mã liên kết 1 lần):**
 ```powershell
 git clone https://github.com/QuyenSteven/techbox-relay-worker.git
 cd techbox-relay-worker
-.\install.ps1
+python -X utf8 setup_customer.py --code MA_LIEN_KET_CUA_BAN --name "PC Van phong"
 ```
+Lệnh này tự tải 3 bộ skill (Superpowers, Graphify, Ponytail) từ GitHub, đổi mã liên kết lấy token riêng cho PC, lưu config an toàn và tạo lối tắt **Techbox Manager** trên Desktop.
 
-Lần chạy đầu sẽ tạo file mẫu tại `%USERPROFILE%\.techbox-relay\worker.config.json`. Mở file này, điền `worker_id`, `token` và thư mục dự án được phép (`allowed_roots`), sau đó chạy lại:
-
+**Cách thủ công (`install.ps1`) hoặc mở giao diện Desktop:**
 ```powershell
 .\install.ps1
 ```
-
-Hoặc chạy giao diện quản lý desktop **Techbox Manager** (Windows):
+Hoặc chạy giao diện quản lý desktop **Techbox Manager** (Windows — có sẵn nút **Liên kết tài khoản** ngay trên thanh công cụ):
 ```powershell
-python manager_desktop.py
+python -X utf8 manager_ui.py
 ```
 
 ### Bước 3 — Kết nối ChatGPT / Claude

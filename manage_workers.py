@@ -14,11 +14,14 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
 import uuid
 
 from install_pc import checked_path, check_skills, protect_path, read_config
@@ -26,7 +29,9 @@ import manager_privileges as privileges
 from worker import Worker, WorkerLock, RelayClient, _emit, atomic_json, read_json, validate_config
 
 SOURCE = Path(__file__).resolve().parent
-DEFAULT_CONFIG = Path(r"E:\AI-Relay\private\pc-local.config.json")
+DEFAULT_CONFIG = Path.home() / ".techbox-relay" / "private" / "pc.config.json"
+DEFAULT_RELAY_URL = "https://mcp.techboxcorp.id.vn"
+USER_AGENT = "TechboxHybridRelay/0.2.0"
 MODE_PHASES = ("requesting", "authorized", "draining", "starting")
 MODE_HANDOFF_TIMEOUT = 86400
 
@@ -93,6 +98,62 @@ def project_name(value: str) -> str:
     if not value or len(value) > 80 or not value.isprintable():
         raise ValueError("Project name must contain 1-80 printable characters")
     return value
+
+
+def link_account(relay_url: str, link_code: str, display_name: str | None, config_path: Path,
+                 *, allowed_roots=None, skill_files=None, state_dir=None, opener=None) -> dict:
+    """Exchange a one-time link code at relay_url/worker/link and write/update config_path atomically."""
+    base = (relay_url or "").strip().rstrip("/")
+    parsed = urlsplit(base)
+    if (not parsed.hostname or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+            or parsed.username or parsed.password or parsed.scheme not in ("http", "https")
+            or (parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"))):
+        raise ValueError("Use a valid HTTPS relay URL (or loopback HTTP for local testing)")
+    code = (link_code or "").strip()
+    if not code:
+        raise ValueError("Link code is required")
+    name = (display_name or "").strip() or socket.gethostname() or "My PC"
+    body = json.dumps({"link_code": code, "display_name": name}).encode("utf-8")
+    request = urllib.request.Request(
+        base + "/worker/link", data=body, method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+    )
+    open_fn = opener or urllib.request.urlopen
+    with open_fn(request, timeout=20) as response:
+        reply = json.loads(response.read().decode("utf-8"))
+    if not isinstance(reply, dict) or reply.get("ok") is not True or not reply.get("worker_id") or not reply.get("worker_token"):
+        raise ValueError("Relay returned an unexpected link response")
+    target = checked_path(Path(config_path)).resolve()
+    private_directory(target.parent)
+    existing = read_config(target) if target.exists() else {}
+    updated = {
+        "poll_seconds": 2,
+        "max_step_timeout": 1800,
+        "max_output_bytes": 65536,
+        "result_retention_seconds": 900,
+        **existing,
+        "relay_url": base,
+        "worker_id": reply["worker_id"],
+        "worker_token": reply["worker_token"],
+    }
+    if allowed_roots is not None:
+        updated["allowed_roots"] = [str(Path(root)) for root in allowed_roots]
+    elif "allowed_roots" not in updated:
+        updated["allowed_roots"] = [r"E:\AI-Workspaces" if os.name == "nt" else str(Path.home() / "AI-Workspaces")]
+    if state_dir is not None:
+        updated["state_dir"] = str(state_dir)
+    elif "state_dir" not in updated:
+        updated["state_dir"] = str(target.parent / (reply["worker_id"] + "-worker-state"))
+    if skill_files is not None:
+        updated["skill_files"] = dict(skill_files)
+    elif "skill_files" not in updated:
+        updated["skill_files"] = {}
+    atomic_json(target, updated)
+    if os.name != "nt":
+        target.chmod(0o600)
+    return {"ok": True, "relay_url": base, "worker_id": reply["worker_id"],
+            "display_name": reply.get("display_name", name), "active": bool(reply.get("active", True)),
+            "config_path": str(target)}
 
 
 class WorkerManager:
@@ -750,6 +811,20 @@ class WorkerManager:
         parent = {**response.get("manager", {}), **self.parent_status()}
         return {"ok": True, "manager": parent, "workers": list(local.values())}
 
+    def relink(self, relay_url: str, link_code: str, display_name: str | None = None, *, opener=None) -> dict:
+        """Link this PC to an account with a one-time link code and refresh parent credentials."""
+        result = link_account(relay_url, link_code, display_name, self.config_path, opener=opener)
+        with directory_lock(self.directory):
+            self.config = validate_config(read_config(self.config_path))
+            self.parent_id = self.config["worker_id"]
+            self.client = RelayClient(self.config)
+            owner = {"format": 1, "parent_id": self.parent_id,
+                     "relay_url": self.config["relay_url"], "parent_config": str(self.config_path)}
+            atomic_json(self.directory / "owner.json", owner)
+            # Ask any running parent process to exit cleanly so supervise() starts it with the new credential.
+            (self.parent_directory / "stop.flag").write_text("relink\n", encoding="utf-8")
+        return result
+
     def supervise(self) -> list[str]:
         """Restart desired workers; journal recovery never repeats a command."""
         restarted = []
@@ -770,6 +845,14 @@ class WorkerManager:
                     self.registration(metadata, config)
             if row.get("mode_transition"):
                 continue  # No automatic UAC, fallback mode, or half-finished handoff.
+            if registered.get("restart_requested") and row["desired_state"] == "active":
+                stopped = self.stop(row["worker_id"])
+                if not stopped.get("running"):
+                    result = self.start(row["worker_id"])
+                    if result.get("ok"):
+                        self.remote("ack_restart", child_worker_id=row["worker_id"])
+                        restarted.append(row["worker_id"])
+                continue
             state = registered.get("state")
             mismatch = privileges.WINDOWS and (not row["privilege"]["verified"] or row["privilege"]["mode"] != row["run_mode"])
             if row["desired_state"] == "active" and (not row["running"] or state != "active" or mismatch):
@@ -876,12 +959,20 @@ def main(argv=None) -> None:
     rename.add_argument("--name", required=True)
     commands.add_parser("list")
     commands.add_parser("start-parent")
+    link = commands.add_parser("link", help="Exchange a one-time web link code for this PC's worker credential")
+    link.add_argument("--relay-url", default=DEFAULT_RELAY_URL)
+    link.add_argument("--code", required=True, help="One-time link code from the Web dashboard")
+    link.add_argument("--name", dest="display_name", default=None, help="Display name for this PC")
     for name in ("serve", "serve-parent"):
         command = commands.add_parser(name)
         command.add_argument("--launch-id", required=True)
         if name == "serve":
             command.add_argument("--worker", required=True)
     args = parser.parse_args(argv)
+    if args.command == "link":
+        result = link_account(args.relay_url, args.code, args.display_name, args.parent_config)
+        print(json.dumps(result, ensure_ascii=False))
+        return
     manager = WorkerManager(args.parent_config, args.data_dir,
                             initialize=args.command not in ("serve", "serve-parent"))
     if args.command in ("serve", "serve-parent"):

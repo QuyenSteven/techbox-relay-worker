@@ -174,6 +174,8 @@ class Dashboard:
         self.manager_mode_button.pack(side="left", padx=12)
         if self.manager_mode == "unknown":
             self.manager_mode_button.state(["disabled"])
+        self.link_button = ttk.Button(manager_bar, text="Liên kết tài khoản", command=self.link_account_dialog)
+        self.link_button.pack(side="left", padx=(0, 12))
         tk.Label(manager_bar, text="Worker mới theo quyền Manager; có thể chọn quyền riêng ở từng dòng.",
                  font=("Segoe UI", 9), bg="#edf2f7", fg="#425670").pack(side="left")
         table = tk.Frame(body, bg="white")
@@ -405,6 +407,35 @@ class Dashboard:
                                       parent=self.root)
         if name is not None:
             self.action(lambda: self.manager.rename(worker_id, name))
+
+    def link_account_dialog(self):
+        if self.manager_handoff_pending:
+            self.notice.set("Manager đang đổi quyền. Chờ phiên mới mở rồi liên kết tài khoản.")
+            return
+        import socket
+        from tkinter import simpledialog
+        code = simpledialog.askstring(
+            "Liên kết tài khoản",
+            "Dán mã liên kết 1 lần tạo trên trang Web (Bảng điều khiển):",
+            parent=self.root,
+        )
+        if not code or not code.strip():
+            return
+        default_name = socket.gethostname() or "My PC"
+        name = simpledialog.askstring(
+            "Tên PC", "Tên hiển thị của PC này trên Web:",
+            initialvalue=default_name, parent=self.root,
+        )
+        if name is None:
+            return
+        default_url = self.manager.config.get("relay_url") or "https://mcp.techboxcorp.id.vn"
+        relay_url = simpledialog.askstring(
+            "Địa chỉ Relay", "Relay URL (mặc định giữ nguyên):",
+            initialvalue=default_url, parent=self.root,
+        )
+        if not relay_url or not relay_url.strip():
+            return
+        self.action(lambda: self.manager.relink(relay_url.strip(), code.strip(), name.strip()))
 
     def selected_action(self, name):
         if self.manager_handoff_pending:
